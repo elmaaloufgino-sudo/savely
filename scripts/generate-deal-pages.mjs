@@ -4,7 +4,7 @@ import { join } from "node:path";
 const ROOT = process.cwd();
 const BASE_URL = "https://fyndaren.se";
 const OUT_DIR = join(ROOT, "fynd");
-const MAX_CHECK_AGE_DAYS = 7;
+const MAX_CHECK_AGE_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const today = new Intl.DateTimeFormat("sv-SE", {
   timeZone: "Europe/Stockholm",
@@ -56,19 +56,32 @@ if (!supabaseUrl || !publicKey) throw new Error("Could not read the public Supab
 const endpoint = new URL("/rest/v1/deals", supabaseUrl);
 endpoint.searchParams.set("select", "id,store,name,category,price,old_price,verified_30d_price,price_source_url,minimum_total,plan_source_url,plan_monthly,plan_months,plan_fees,unit_text,membership,affiliate_url,shop_url,valid_to,valid_until,checked_on,conditions,image_url");
 endpoint.searchParams.set("order", "id.asc");
-endpoint.searchParams.set("limit", "5000");
-
-const response = await fetch(endpoint, {
-  headers: {
-    apikey: publicKey,
-    Authorization: "Bearer " + publicKey,
-    Accept: "application/json"
-  },
-  cache: "no-store"
-});
-if (!response.ok) throw new Error("Supabase deal read failed: HTTP " + response.status);
-const rows = await response.json();
-if (!Array.isArray(rows)) throw new Error("Supabase did not return a deal list.");
+const PAGE_SIZE = 500;
+const rows = [];
+let lastId = null;
+while (true) {
+  endpoint.searchParams.set("limit", String(PAGE_SIZE));
+  if (lastId !== null) endpoint.searchParams.set("id", "gt." + lastId);
+  const response = await fetch(endpoint, {
+    headers: {
+      apikey: publicKey,
+      Authorization: "Bearer " + publicKey,
+      Accept: "application/json"
+    },
+    cache: "no-store"
+  });
+  if (!response.ok) throw new Error("Supabase deal read failed: HTTP " + response.status);
+  const page = await response.json();
+  if (!Array.isArray(page)) throw new Error("Supabase did not return a deal list.");
+  if (!page.length) break;
+  const nextId = Number(page[page.length - 1].id);
+  if (!Number.isSafeInteger(nextId) || (lastId !== null && nextId <= lastId)) {
+    throw new Error("Supabase pagination did not advance.");
+  }
+  rows.push(...page);
+  lastId = nextId;
+}
+if (!rows.length) throw new Error("Empty deal list; refusing to overwrite generated pages.");
 
 const deals = rows.filter(deal => {
   const price = Number(deal.price);
